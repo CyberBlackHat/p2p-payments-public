@@ -1,0 +1,567 @@
+openapi: 3.1.1
+info:
+  title: P2P Payments API
+  version: 1.0.0
+  description: |
+    Simulated ILS payments. All currency fields are `ILS`. Amounts and balances are integer agorot.
+    ILS 100 is `10000` agorot. Timestamps are UTC. Authenticated resources derive the acting user
+    from the bearer token. Problem responses include a stable application `code`.
+    Routing and content negotiation can also return `405 METHOD_NOT_ALLOWED`,
+    `406 NOT_ACCEPTABLE`, or `415 UNSUPPORTED_MEDIA_TYPE`.
+
+    For payment writes, resend the same command with the same `Idempotency-Key` after a timeout,
+    lost response, or temporary failure. After `429`, wait for the rate-limit window to reset and
+    resend the original key. The API replays the recorded outcome for that actor,
+    operation, and input. Changed input under the same key returns `409`. Use a fresh key for a
+    new payment intent or a deliberate new attempt after a recorded business rejection.
+servers:
+  - url: http://127.0.0.1:8080/api/v1
+security:
+  - BearerAuth: []
+paths:
+  /users:
+    post:
+      operationId: startRegistration
+      summary: Start phone verification
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegistrationInput' }
+      responses:
+        '202':
+          description: Registration challenge. The local demo profile returns its code.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerificationChallenge' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /users/verify-phone:
+    post:
+      operationId: verifyPhone
+      summary: Verify a code and activate the user and wallet
+      description: A successfully consumed challenge can be replayed with its code until expiry.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PhoneVerificationInput' }
+      responses:
+        '201':
+          description: Active profile with a newly credited wallet.
+          headers:
+            Location: { $ref: '#/components/headers/ResourceLocation' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Profile' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/sessions:
+    post:
+      operationId: createSession
+      summary: Log in with a phone and password
+      description: Sessions expire 12 hours after login.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginInput' }
+      responses:
+        '200':
+          description: The current bearer token and its expiry.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/sessions/current:
+    delete:
+      operationId: deleteCurrentSession
+      summary: Log out and revoke the current token
+      responses:
+        '204': { description: The session is revoked. }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /me:
+    get:
+      operationId: getProfile
+      summary: Read the authenticated user's profile
+      responses:
+        '200':
+          description: The current profile.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Profile' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /users/lookup:
+    post:
+      operationId: lookupUser
+      summary: Find a user by exact phone number
+      description: Shares a 30-attempt-per-minute recipient resolution budget with transfer and request creation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LookupInput' }
+      responses:
+        '200':
+          description: The matching user's public identity.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicUser' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /me/wallet:
+    get:
+      operationId: getWallet
+      summary: Read the authenticated user's current wallet balance
+      responses:
+        '200':
+          description: The current wallet and its spendable balance.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Wallet' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /transfers:
+    post:
+      operationId: createTransfer
+      summary: Send ILS to a registered recipient
+      description: Shares the per-user recipient resolution budget with lookup and request creation.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TransferInput' }
+      responses:
+        '201':
+          description: Completed transfer from the sender's perspective.
+          headers:
+            Location: { $ref: '#/components/headers/ResourceLocation' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Movement' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /transfers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      operationId: getTransfer
+      summary: Read a transfer as either participant
+      description: Opening credits are visible in history.
+      responses:
+        '200':
+          description: The transfer from the caller's perspective.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Movement' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /me/transactions:
+    get:
+      operationId: listTransactions
+      summary: List posted movements newest first
+      description: Includes opening credits, direct transfers, and settled payment requests.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A bounded page of the caller's posted transactions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MovementPage' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /payment-requests:
+    post:
+      operationId: createPaymentRequest
+      summary: Ask another user to make a payment
+      description: Shares the per-user recipient resolution budget with lookup and transfer creation.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentRequestInput' }
+      responses:
+        '201':
+          description: A pending request awaiting the payer's decision.
+          headers:
+            Location: { $ref: '#/components/headers/ResourceLocation' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentRequest' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /payment-requests/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      operationId: getPaymentRequest
+      summary: Read a payment request as either participant
+      responses:
+        '200': { $ref: '#/components/responses/PaymentRequestResult' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /payment-requests/{id}/accept:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      operationId: acceptPaymentRequest
+      summary: Accept and settle a pending request as its payer
+      description: Insufficient funds returns a conflict and leaves the request pending.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { $ref: '#/components/responses/PaymentRequestResult' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /payment-requests/{id}/reject:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      operationId: rejectPaymentRequest
+      summary: Reject a pending request as its payer
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { $ref: '#/components/responses/PaymentRequestResult' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /me/payment-requests:
+    get:
+      operationId: listPaymentRequests
+      summary: List the caller's payment requests newest first
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: role
+          in: query
+          schema: { type: string, enum: [sent, received] }
+          description: Omit to include both sent and received requests.
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/RequestStatus' }
+      responses:
+        '200':
+          description: A bounded page of payment requests matched against the supplied filters.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaymentRequestPage' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Opaque access token issued by the login endpoint.
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated key for this payment intent. Reuse it with the same input on an uncertain result.
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }
+      example: 24d07ed2-154d-482a-b64a-4ac205336cdb
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque next cursor returned by the same endpoint for the same filters.
+      schema: { type: string, maxLength: 256 }
+  headers:
+    ResourceLocation:
+      description: Relative URI of the created resource.
+      schema: { type: string, format: uri-reference }
+  responses:
+    PaymentRequestResult:
+      description: Current payment request. An accepted request includes its settlement transfer ID.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/PaymentRequest' }
+    InvalidInput:
+      description: |
+        `INVALID_REQUEST` covers malformed bodies and invalid parameters handled by the framework.
+        Business validation can return `INVALID_PHONE`, `INVALID_DISPLAY_NAME`, `INVALID_PASSWORD`,
+        `INVALID_VERIFICATION`, `INVALID_AMOUNT`, `SELF_PAYMENT`, `INVALID_IDEMPOTENCY_KEY`,
+        `INVALID_CURSOR`, `INVALID_PAGE_SIZE`, `INVALID_ROLE`, or `INVALID_REQUEST_STATUS`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthenticated:
+      description: Missing or invalid bearer token (`AUTHENTICATION_REQUIRED`) or incorrect login credentials (`INVALID_CREDENTIALS`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: |
+        No such resource is visible to the caller. Codes include `NOT_FOUND`, `USER_NOT_FOUND`,
+        `WALLET_NOT_FOUND`, `TRANSFER_NOT_FOUND`, and `PAYMENT_REQUEST_NOT_FOUND`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: |
+        Business conflict. Codes include `INSUFFICIENT_FUNDS`, `WALLET_LIMIT_EXCEEDED`,
+        `PAYMENT_REQUEST_ALREADY_DECIDED`, `IDEMPOTENCY_CONFLICT`, and `PHONE_ALREADY_REGISTERED`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            title: Conflict
+            status: 409
+            code: INSUFFICIENT_FUNDS
+            detail: The wallet has insufficient funds.
+    RateLimited:
+      description: Too many attempts for the current rate-limit window (`RATE_LIMITED`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: |
+        Temporary database or transaction failure (`SERVICE_UNAVAILABLE`),
+        or verification delivery is unavailable for this profile (`VERIFICATION_UNAVAILABLE`).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    InternalError:
+      description: Unexpected failure (`INTERNAL_ERROR`). Retry a payment with the original key to resolve its outcome.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Phone:
+      type: string
+      pattern: '^\+[1-9][0-9]{1,14}$'
+      description: Canonical E.164 phone number.
+      examples: ['+12025550101']
+    AmountMinor:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 100000000
+      description: Positive payment amount in agorot.
+      examples: [10000]
+    Currency:
+      type: string
+      const: ILS
+    RegistrationInput:
+      type: object
+      additionalProperties: false
+      required: [phone, displayName, password]
+      properties:
+        phone: { $ref: '#/components/schemas/Phone' }
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Leading and trailing whitespace is stripped. Control characters are invalid.
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 72
+          description: At most 72 bytes encoded as UTF-8.
+    VerificationChallenge:
+      type: object
+      required: [challengeId, expiresAt]
+      properties:
+        challengeId: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        developmentCode:
+          type: string
+          pattern: '^[0-9]{8}$'
+          description: Local demo delivery only. Each challenge expires after 10 minutes and permits five incorrect attempts.
+    PhoneVerificationInput:
+      type: object
+      additionalProperties: false
+      required: [challengeId, code]
+      properties:
+        challengeId: { type: string, format: uuid }
+        code: { type: string, pattern: '^[0-9]{8}$' }
+    LoginInput:
+      type: object
+      additionalProperties: false
+      required: [phone, password]
+      properties:
+        phone: { $ref: '#/components/schemas/Phone' }
+        password: { type: string, format: password }
+    Session:
+      type: object
+      required: [accessToken, tokenType, expiresAt]
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, const: Bearer }
+        expiresAt: { type: string, format: date-time }
+    Profile:
+      type: object
+      required: [id, phone, displayName]
+      properties:
+        id: { type: string, format: uuid }
+        phone: { $ref: '#/components/schemas/Phone' }
+        displayName: { type: string }
+    LookupInput:
+      type: object
+      additionalProperties: false
+      required: [phone]
+      properties:
+        phone: { $ref: '#/components/schemas/Phone' }
+    PublicUser:
+      type: object
+      required: [id, displayName]
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+    Wallet:
+      type: object
+      required: [id, balanceMinor, currency]
+      properties:
+        id: { type: string, format: uuid }
+        balanceMinor: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991 }
+        currency: { $ref: '#/components/schemas/Currency' }
+    TransferInput:
+      type: object
+      additionalProperties: false
+      required: [recipientPhone, amountMinor]
+      properties:
+        recipientPhone: { $ref: '#/components/schemas/Phone' }
+        amountMinor: { $ref: '#/components/schemas/AmountMinor' }
+    Movement:
+      type: object
+      required: [id, amountMinor, currency, postedAt, type, status, direction, counterparty]
+      properties:
+        id: { type: string, format: uuid }
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+          description: Amount posted in agorot. The configured opening credit may exceed the per-payment limit.
+        currency: { $ref: '#/components/schemas/Currency' }
+        postedAt: { type: string, format: date-time }
+        type: { type: string, enum: [OPENING_CREDIT, DIRECT_TRANSFER, REQUEST_SETTLEMENT] }
+        status: { type: string, const: COMPLETED }
+        direction: { type: string, enum: [INCOMING, OUTGOING] }
+        counterparty: { $ref: '#/components/schemas/Participant' }
+        paymentRequestId: { type: [string, 'null'], format: uuid }
+    MovementPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Movement' }
+        nextCursor: { type: [string, 'null'] }
+    Participant:
+      type: object
+      required: [displayName]
+      properties:
+        userId: { type: [string, 'null'], format: uuid }
+        displayName:
+          type: string
+          description: The participant's display name, or System funding for an opening credit.
+    PaymentRequestInput:
+      type: object
+      additionalProperties: false
+      required: [payerPhone, amountMinor]
+      properties:
+        payerPhone: { $ref: '#/components/schemas/Phone' }
+        amountMinor: { $ref: '#/components/schemas/AmountMinor' }
+    RequestStatus:
+      type: string
+      enum: [PENDING, ACCEPTED, REJECTED]
+    PaymentRequest:
+      type: object
+      required: [id, requester, payer, amountMinor, currency, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        requester: { $ref: '#/components/schemas/Participant' }
+        payer: { $ref: '#/components/schemas/Participant' }
+        amountMinor: { $ref: '#/components/schemas/AmountMinor' }
+        currency: { $ref: '#/components/schemas/Currency' }
+        status: { $ref: '#/components/schemas/RequestStatus' }
+        createdAt: { type: string, format: date-time }
+        decidedAt: { type: [string, 'null'], format: date-time }
+        transferId: { type: [string, 'null'], format: uuid }
+    PaymentRequestPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentRequest' }
+        nextCursor: { type: [string, 'null'] }
+    Problem:
+      type: object
+      required: [title, status, detail, code]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        instance: { type: string, format: uri-reference }
+        code:
+          type: string
+          description: Stable application error code for programmatic handling.
