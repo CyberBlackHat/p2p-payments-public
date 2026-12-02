@@ -108,6 +108,7 @@ TEST_DATABASE_PASSWORD='your-test-password' \
 
 ## Architecture and API
 
+- Java classes, data model, payment reliability, and scaling bottlenecks. [System design and scaling PDF](docs/p2p-payments-design.pdf)
 - Versioned endpoints, request and response models, status codes, and client retry behavior. [OpenAPI contract](docs/openapi.yaml)
 - Authorization, transaction boundaries, reliability, and how to evolve the service as traffic grows. [Architecture and decisions](docs/architecture.md)
 - Entity diagram, integrity constraints, access paths, and a reconciliation query. [Database design](docs/database.md)
