@@ -2,20 +2,24 @@
 
 A Java 21 and Spring Boot REST API for transferring simulated Israeli shekels between users identified by phone number. Each verified demo account starts with ILS 1,000. Users can send money, request a payment, accept or reject requests, and view their wallet and transaction history.
 
-## Run locally
+## Clone and run locally
 
-With a running Docker daemon and Compose v2 installed, run:
+Start Docker with Compose v2 and make sure port 8080 is free. The health check command requires curl 7.71 or later.
 
 ```sh
+git clone https://github.com/CyberBlackHat/p2p-payments-public.git
+cd p2p-payments-public
 docker compose up --build -d
 curl -fsS --max-time 3 --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/actuator/health
 ```
+
+The health check retries while the app starts. The API is ready when the response shows `"status":"UP"`.
 
 Compose starts PostgreSQL 17 and the application. The database and role both default to `payments`, and the local password defaults to `payments-local`. Set `POSTGRES_PASSWORD` before the first startup to choose another local password. Flyway applies the migrations at startup. The API listens on loopback, and PostgreSQL is reachable from the application on the Compose network. `docker compose logs -f app` shows application startup and migration output. `docker compose down` stops the services and preserves the database volume.
 
 If Compose is installed as a standalone executable, use `docker-compose` in these commands.
 
-To run the Java process directly, create a `payments` database in a local PostgreSQL instance and configure its credentials. The role needs permission to create and migrate the schema.
+To run the Java process directly, use JDK 21 and create a `payments` database in a local PostgreSQL instance. The role needs permission to create and migrate the schema.
 
 ```sh
 SPRING_DATASOURCE_URL='jdbc:postgresql://127.0.0.1:5432/payments' \
@@ -28,7 +32,7 @@ SERVER_ADDRESS=127.0.0.1 \
 
 ### Try a transfer and a payment request
 
-The example uses `curl` and `jq`. The local `demo` profile returns the verification code in the registration response for convenient testing. Keep this profile on a trusted local machine and use synthetic identities.
+The example uses `curl` and `jq` and registers two users in a fresh demo database. The local `demo` profile returns the verification code in the registration response for convenient testing. Keep this profile on a trusted local machine and use synthetic identities.
 
 ```sh
 API=http://127.0.0.1:8080/api/v1
@@ -67,11 +71,14 @@ REQUEST_ID=$(curl -fsS "$API/payment-requests" -H "Authorization: Bearer $ALICE_
 curl -fsS -X POST "$API/payment-requests/$REQUEST_ID/accept" \
   -H "Authorization: Bearer $BOB_TOKEN" -H 'Idempotency-Key: demo-bob-accept-001' | jq
 
-curl -fsS "$API/me/wallet" -H "Authorization: Bearer $ALICE_TOKEN" | jq
+curl -fsS "$API/me/wallet" -H "Authorization: Bearer $ALICE_TOKEN" |
+  jq '{user: "Alice", balanceMinor, currency}'
+curl -fsS "$API/me/wallet" -H "Authorization: Bearer $BOB_TOKEN" |
+  jq '{user: "Bob", balanceMinor, currency}'
 curl -fsS "$API/me/transactions?limit=20" -H "Authorization: Bearer $ALICE_TOKEN" | jq
 ```
 
-After these operations Alice has ILS 1,100 and Bob has ILS 900. Use fresh demo phone numbers and idempotency keys for another run, or log in with the two accounts created by the first run.
+With the default opening credit, Alice's wallet shows `110000` agorot (ILS 1,100) and Bob's shows `90000` agorot (ILS 900). To replay the payment commands, reuse the existing bearer tokens or log in again, skip registration, and use the same idempotency keys.
 
 ## Run the tests
 
